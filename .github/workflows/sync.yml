@@ -1,0 +1,47 @@
+name: Update Live365 ICS
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: live365-ics-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate calendar
+        env:
+          LIVE365_SCHEDULE_URL: ${{ secrets.LIVE365_SCHEDULE_URL }}
+          LIVE365_AUTHORIZATION: ${{ secrets.LIVE365_AUTHORIZATION }}
+          LIVE365_EVENTS_PATH: ${{ vars.LIVE365_EVENTS_PATH }}
+          LIVE365_TIMEZONE: ${{ vars.LIVE365_TIMEZONE }}
+          LIVE365_STATION_NAME: ${{ vars.LIVE365_STATION_NAME }}
+        run: python update_ics.py
+
+      - name: Commit updated calendar
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add schedule.ics
+          if git diff --cached --quiet; then
+            echo "Calendar has no content changes."
+          else
+            git commit -m "Update Live365 schedule calendar"
+            git push
+          fi
