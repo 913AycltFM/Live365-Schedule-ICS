@@ -82,7 +82,7 @@ def parse_datetime(value):
 
 
 def ics_escape(value):
-    value = str(value).replace("\\\\", "\\\\\\\\").replace("\\n", "\\\\n").replace("\\r", "")
+    value = str(value).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "")
     return value.replace(",", "\\\\,").replace(";", "\\\\;")
 
 
@@ -96,7 +96,7 @@ def fold_line(line):
         current += char
         size += len(encoded)
     chunks.append(current)
-    return "\\r\\n".join(chunks)
+    return "\r\n".join(chunks)
 
 
 def main():
@@ -151,7 +151,7 @@ def main():
         raise ValueError("No valid events were found; refusing to publish an empty calendar. Inspect the response and configure field mappings.")
     lines.append("END:VCALENDAR")
     with open("schedule.ics", "w", encoding="utf-8", newline="") as output:
-        output.write("\\r\\n".join(fold_line(line) for line in lines) + "\\r\\n")
+        output.write("\r\n".join(fold_line(line) for line in lines) + "\r\n")
     print(f"Generated schedule.ics for {STATION} with {count} event(s).")
 
 
