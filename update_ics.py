@@ -12,9 +12,11 @@ from zoneinfo import ZoneInfo
 
 URL = os.environ.get("LIVE365_SCHEDULE_URL", "").strip()
 AUTH = os.environ.get("LIVE365_AUTHORIZATION", "").strip()
-TIMEZONE = ZoneInfo(os.environ.get("LIVE365_TIMEZONE", "America/Chicago"))
-STATION = os.environ.get("LIVE365_STATION_NAME", "91.3 Ayclt FM — Live365 Schedule")
+TIMEZONE_NAME = os.environ.get("LIVE365_TIMEZONE", "UTC").strip()
+TIMEZONE = ZoneInfo(TIMEZONE_NAME)
+STATION = os.environ.get("LIVE365_STATION_NAME", "Live365 Station").strip()
 EVENTS_PATH = os.environ.get("LIVE365_EVENTS_PATH", "").strip()
+PROVIDER_ID = re.sub(r"[^A-Za-z0-9.-]", "-", os.environ.get("LIVE365_CALENDAR_ID", "live365-station").strip())
 
 TITLE_KEYS = ("title", "name", "show_name", "program_name", "event_title", "summary")
 START_KEYS = ("start", "start_time", "starts_at", "scheduled_start", "start_datetime", "begin")
@@ -40,7 +42,6 @@ def find_events(data):
         if isinstance(value, list):
             return value
         raise ValueError(f"LIVE365_EVENTS_PATH={EVENTS_PATH!r} did not resolve to a list")
-
     if isinstance(data, list):
         return data
     if isinstance(data, dict):
@@ -66,7 +67,6 @@ def first_value(item, keys):
 
 def parse_datetime(value):
     if isinstance(value, (int, float)):
-        # Accommodate Unix seconds and milliseconds.
         stamp = value / 1000 if value > 10_000_000_000 else value
         return datetime.fromtimestamp(stamp, tz=timezone.utc)
     if not isinstance(value, str):
@@ -75,7 +75,6 @@ def parse_datetime(value):
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
-        # Common API format without a timezone suffix.
         parsed = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=TIMEZONE)
@@ -83,13 +82,11 @@ def parse_datetime(value):
 
 
 def ics_escape(value):
-    value = str(value)
-    value = value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "")
-    return value.replace(",", "\\,").replace(";", "\\;")
+    value = str(value).replace("\\\\", "\\\\\\\\").replace("\\n", "\\\\n").replace("\\r", "")
+    return value.replace(",", "\\\\,").replace(";", "\\\\;")
 
 
 def fold_line(line):
-    # RFC 5545: fold at 75 octets, continuation begins with one space.
     chunks, current, size = [], "", 0
     for char in line:
         encoded = char.encode("utf-8")
@@ -99,14 +96,13 @@ def fold_line(line):
         current += char
         size += len(encoded)
     chunks.append(current)
-    return "\r\n".join(chunks)
+    return "\\r\\n".join(chunks)
 
 
 def main():
     if not URL:
         raise ValueError("Missing LIVE365_SCHEDULE_URL repository secret.")
-
-    headers = {"Accept": "application/json", "User-Agent": "91.3-Ayclt-FM-Live365-ICS/1.0"}
+    headers = {"Accept": "application/json", "User-Agent": "Live365-Schedule-ICS/1.0"}
     if AUTH:
         headers["Authorization"] = AUTH
     request = urllib.request.Request(URL, headers=headers)
@@ -117,54 +113,46 @@ def main():
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//91.3 Ayclt FM//Live365 Schedule ICS//EN",
+        f"PRODID:-//Live365 Schedule ICS//{PROVIDER_ID}//EN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         f"X-WR-CALNAME:{ics_escape(STATION)}",
-        "X-WR-TIMEZONE:America/Chicago",
+        f"X-WR-TIMEZONE:{ics_escape(TIMEZONE_NAME)}",
     ]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     count = 0
-
     for index, event in enumerate(events):
         if not isinstance(event, dict):
             continue
         title = first_value(event, TITLE_KEYS) or "Scheduled Broadcast"
-        start_raw = first_value(event, START_KEYS)
-        end_raw = first_value(event, END_KEYS)
+        start_raw, end_raw = first_value(event, START_KEYS), first_value(event, END_KEYS)
         if start_raw is None or end_raw is None:
             continue
         try:
-            start = parse_datetime(start_raw)
-            end = parse_datetime(end_raw)
+            start, end = parse_datetime(start_raw), parse_datetime(end_raw)
         except (ValueError, TypeError, OverflowError) as exc:
             print(f"Skipping event {index}: invalid date ({exc})", file=sys.stderr)
             continue
         if end <= start:
             print(f"Skipping event {index}: end is not after start", file=sys.stderr)
             continue
-
         event_id = first_value(event, ID_KEYS) or f"event-{index}"
-        uid = re.sub(r"[^A-Za-z0-9._-]", "-", str(event_id)) + "@live365.913aycltfm.com"
+        uid = re.sub(r"[^A-Za-z0-9._-]", "-", str(event_id)) + f"@{PROVIDER_ID}"
         lines.extend([
-            "BEGIN:VEVENT",
-            f"UID:{ics_escape(uid)}",
-            f"DTSTAMP:{stamp}",
+            "BEGIN:VEVENT", f"UID:{ics_escape(uid)}", f"DTSTAMP:{stamp}",
             f"DTSTART:{start.strftime('%Y%m%dT%H%M%SZ')}",
             f"DTEND:{end.strftime('%Y%m%dT%H%M%SZ')}",
             f"SUMMARY:{ics_escape(title)}",
-            f"DESCRIPTION:{ics_escape('91.3 Ayclt FM — Live365 scheduled broadcast')}",
+            f"DESCRIPTION:{ics_escape(STATION + ' — Live365 scheduled broadcast')}",
             "END:VEVENT",
         ])
         count += 1
-
     if count == 0:
         raise ValueError("No valid events were found; refusing to publish an empty calendar. Inspect the response and configure field mappings.")
-
     lines.append("END:VCALENDAR")
     with open("schedule.ics", "w", encoding="utf-8", newline="") as output:
-        output.write("\r\n".join(fold_line(line) for line in lines) + "\r\n")
-    print(f"Generated schedule.ics with {count} event(s).")
+        output.write("\\r\\n".join(fold_line(line) for line in lines) + "\\r\\n")
+    print(f"Generated schedule.ics for {STATION} with {count} event(s).")
 
 
 if __name__ == "__main__":
